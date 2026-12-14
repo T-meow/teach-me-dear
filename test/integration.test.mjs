@@ -22,14 +22,15 @@ test('real MCP transport, DSH bridge and Codex hook share one course', async () 
       args: ['--disable-warning=ExperimentalWarning', fileURLToPath(new URL('../bin/mcp.mjs', import.meta.url))],
       env: { ...process.env, FROSTFORGE_COACH_DATA: data }, stderr: 'pipe',
     }));
-    const tools = await client.listTools(); assert.equal(tools.tools.length, 11);
+    const tools = await client.listTools();
+    assert.ok(tools.tools.some(tool => tool.name === 'coach_review'));
     const call = async (name, args) => {
       const result = await client.callTool({ name, arguments: args });
       assert.notEqual(result.isError, true, JSON.stringify(result.content));
       return result.structuredContent || JSON.parse(result.content[0].text);
     };
     const started = await call('coach_start', { hostSession: 'codex:test', title: '桥接测试', workspace,
-      steps: [{ goal: '创建文件', action: '手动创建文件', expected: '文件存在', standard: 'exercise.txt 存在', check: { kind: 'file_exists', target: 'exercise.txt' } }] });
+      steps: [{ skill: '文件/创建', goal: '创建文件', action: '手动创建文件', expected: '文件存在', standard: 'exercise.txt 存在', check: { kind: 'file_exists', target: 'exercise.txt' } }] });
     const hook = input => JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', fileURLToPath(new URL('../bin/codex-hook.mjs', import.meta.url))], {
       input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, env: { ...process.env, FROSTFORGE_COACH_DATA: data },
     }) || '{}');
@@ -42,7 +43,9 @@ test('real MCP transport, DSH bridge and Codex hook share one course', async () 
       hook({ session_id: 'test', turn_id: `exit-${index}`, hook_event_name: 'UserPromptSubmit', prompt });
       assert.equal((await call('coach_status', { hostSession: 'codex:test' })).state, null);
       assert.deepEqual(hook({ session_id: 'test', hook_event_name: 'PreToolUse', tool_name: 'Bash' }), {});
-      await call('coach_open', { hostSession: 'codex:test', lessonId: started.state.lessonId });
+      const { state } = await call('coach_open', { hostSession: 'codex:test', lessonId: started.state.lessonId });
+      assert.equal(state.phase, 'paused');
+      await call('coach_control', { hostSession: 'codex:test', lessonId: state.lessonId, revision: state.revision, action: 'resume' });
     }
 
     const definitions = new Map(); let contextProvider, guard;
@@ -52,23 +55,44 @@ test('real MCP transport, DSH bridge and Codex hook share one course', async () 
       effect: fn => fn(), get: () => undefined,
     };
     apply(ctx, { nodePath: process.execPath });
-    assert.equal(definitions.size, 11); assert.ok(guard({ name: 'write' }));
+    assert.deepEqual(new Set(definitions.keys()), new Set(tools.tools.map(tool => tool.name)));
+    assert.ok(guard({ name: 'write' }));
+    assert.equal(guard({ name: 'coach_review' }), undefined);
+    assert.equal(guard({ name: 'coach_variant' }), undefined);
+    assert.equal(guard({ name: 'coach_profile' }), undefined);
     const messages = [{ type: 'user/message', seq: 0, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '继续刚才的课程' }] } }];
     const session = { header: { id: 'bridge' }, seq: 1, snapshotEvents: () => messages };
     const execution = { agent: { session } };
     const opened = await definitions.get('coach_open').execute({ lessonId: started.state.lessonId }, execution);
     assert.equal(opened.state.title, '桥接测试');
+    assert.deepEqual(hook({ session_id: 'test', hook_event_name: 'PreToolUse', tool_name: 'Bash' }), {});
+    const stale = hook({ session_id: 'test', hook_event_name: 'UserPromptSubmit', turn_id: 'ordinary', prompt: '普通代办' });
+    assert.match(stale.hookSpecificOutput.additionalContext, /只读/);
+    assert.doesNotMatch(stale.hookSpecificOutput.additionalContext, /手动创建文件/);
+    hook({ session_id: 'test', hook_event_name: 'UserPromptSubmit', turn_id: 'old-exit', prompt: '退出教教我' });
+    assert.equal((await call('coach_status', { hostSession: 'codex:test' })).state, null);
     assert.match(contextProvider.text({ agent: { session } }), /dsh:bridge/);
     await assert.rejects(definitions.get('coach_observe').execute({ lessonId: opened.state.lessonId, revision: opened.state.revision }, execution), /新操作反馈/);
+    const helped = await definitions.get('coach_control').execute({ lessonId: opened.state.lessonId, revision: opened.state.revision, action: 'hint' }, execution);
     fs.writeFileSync(path.join(workspace, 'exercise.txt'), 'created by the test learner');
     messages.push({ type: 'user/message', seq: 1, data: { source: { kind: 'user' }, content: [{ type: 'text', text: '我已经创建好了' }] } });
     session.seq = 2;
-    let state = (await definitions.get('coach_observe').execute({ lessonId: opened.state.lessonId, revision: opened.state.revision }, execution)).state;
+    let state = (await definitions.get('coach_observe').execute({ lessonId: opened.state.lessonId, revision: helped.state.revision }, execution)).state;
     assert.equal(state.current.verification.verdict, 'pass');
     state = (await definitions.get('coach_next').execute({ lessonId: state.lessonId, revision: state.revision }, execution)).state;
     assert.equal(state.phase, 'complete');
     const listed = await call('coach_list', {});
     assert.equal(listed.lessons[0].phase, 'complete');
+    assert.equal(listed.lessons[0].current, 1);
+    assert.equal(listed.lessons[0].reviewCount, 1);
+    const archive = await definitions.get('coach_profile').execute({ skill: '文件/创建' }, execution);
+    assert.equal(archive.profile.skills[0].assisted, 1);
+    assert.deepEqual(archive, await call('coach_profile', { skill: '文件/创建' }));
+    const review = await call('coach_review', { hostSession: 'codex:test', lessonId: state.lessonId });
+    assert.equal(review.state.sourceLessonId, state.lessonId);
+    assert.equal(review.state.current.feedbackRequired, true);
+    assert.equal(review.state.detail, 3);
+    assert.equal(review.state.current.skill, '文件/创建');
   } finally {
     await client.close();
     if (previous === undefined) delete process.env.FROSTFORGE_COACH_DATA; else process.env.FROSTFORGE_COACH_DATA = previous;

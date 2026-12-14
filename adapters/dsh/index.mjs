@@ -65,7 +65,8 @@ export function apply(ctx, config = {}) {
       execute: async (args, execution) => {
         const session = execution?.agent?.session;
         const hostSession = identity(session);
-        const input = { name: tool.name, hostSession, user: latestUser(session), args: tool.name === 'coach_list' ? {} : { ...args, hostSession } };
+        const input = { name: tool.name, hostSession, user: latestUser(session),
+          args: Object.hasOwn(tool.inputSchema.properties, 'hostSession') ? { ...args, hostSession } : args };
         let result;
         try {
           const { stdout } = await exec(node, ['--disable-warning=ExperimentalWarning', cli, 'call', encoded(input)], { windowsHide: true, timeout: 45000, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, signal: execution?.signal });

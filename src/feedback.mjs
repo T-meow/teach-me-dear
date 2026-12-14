@@ -7,6 +7,7 @@ const grant = /^(?:我)?(?:允许|同意|授权|开启)(?:你|教练|教教我)?
 const denial = /(?:不要|不用|暂不|先不|别|不允许|不同意|禁止|停止|取消|撤回|不再)(?:你|再|继续|给我)?(?:截图|截屏|抓屏|截了|截取)|(?:截图|截屏)(?:权限)?(?:取消|撤回)|^(?:stop|disable|deny)\s+(?:screenshots?|screen(?:\s+capture)?)$/i;
 const completion = /^(?:(?:我|这一步|这步|当前步骤|练习|任务|已经|已|刚刚|现在|自己|独立|按要求|按你说的))*?(?:做完|完成|做好|弄好|搞定)(?:了)?(?:可以继续|继续吧|请检查|你看看)?$|^(?:好了|自评通过|I (?:have )?completed (?:it|this step)(?: independently)?)$/i;
 const selectionNumber = /^(?:选|选择|就选|用)?\s*(?:第\s*)?([1-9]\d*|[一二两三四五六七八九十])\s*(?:个|项|号|个窗口|窗口)?(?:吧|就行)?$/;
+const coachingRequest = /^(?:请|帮我)?(?:给我(?:一个|一点)?提示|举个例子|讲细一点|只给(?:我)?(?:关键点|要点|目标)|恢复自动调节|自动调整讲解|(?:查看|看看|看一下)(?:我的)?学习档案|来一道变式题|换一道变式题)(?:吧|吗)?[?？]?$/;
 
 export const feedbackKey = (session, user) => user ? JSON.stringify([session, String(user.event)]) : null;
 export const isAffirmation = text => affirmation.test(clean(text).replace(/[。.!！]+$/, ''));
@@ -44,6 +45,6 @@ export function isControlReply(text) {
   const value = clean(text);
   if (isCompletion(value)) return false;
   return clauses(value).length > 0 && clauses(value).every(part => affirmation.test(part) || grant.test(part)
-    || denial.test(part) || selectionNumber.test(part)
+    || denial.test(part) || selectionNumber.test(part) || coachingRequest.test(part)
     || /^(?:继续|继续吧|继续下一步|下一步|再来下一步|接着来|继续上次的练习|继续刚才的课程|暂停|今天先到这|退出教教我|退出教学模式)$/.test(part));
 }
